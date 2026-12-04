@@ -208,6 +208,16 @@
   </div>
 </div>
 
+<!-- ============ LOGIN SCREEN ============ -->
+<div id="loginScreen" class="hidden">
+  <div class="card">
+    <h2>Connexion</h2>
+    <p style="font-size:.9rem; margin-bottom:12px">Connectez-vous avec votre compte Google pour voir et ajouter les dépenses. Seuls les comptes autorisés ont accès aux données.</p>
+    <button class="wide" onclick="signIn()">Se connecter avec Google</button>
+    <div class="note hidden" id="loginError"></div>
+  </div>
+</div>
+
 <!-- ============ MAIN APP ============ -->
 <div id="app" class="hidden">
 
@@ -279,6 +289,7 @@
       <button class="wide" onclick="copyShareLink()">🔗 Copier le lien de partage</button>
     </div>
     <div class="note" id="tripNote"></div>
+    <div class="note" id="userNote"></div>
   </div>
 </div>
 
@@ -353,6 +364,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 <script>
   // ---------- Preset (configuration intégrée — aucune saisie nécessaire) ----------
@@ -481,18 +493,31 @@
       const db = firebase.database();
       dbRef = db.ref('trips/' + trip);
       db.ref('.info/connected').on('value', s => setConn(s.val() ? 'on' : 'off'));
-      dbRef.on('value', snap => {
-        const v = snap.val() || {};
-        state = {
-          meta: Object.assign({ budget:'', budgetCur:'EUR', rate:1.61 }, v.meta || {}),
-          expenses: v.expenses || {}
-        };
-        try { localStorage.setItem(cacheKey, JSON.stringify(state)); } catch(e) {}
-        render();
-      }, err => { toast('Erreur de connexion : ' + err.message); setConn('off'); });
-      showApp();
       document.getElementById('tripNote').innerHTML =
         'Voyage : <strong>' + esc(trip) + '</strong> — les données sont synchronisées entre tous les téléphones qui ouvrent le lien.';
+      // Accès réservé aux comptes Google autorisés (vérifié par les règles de la base)
+      firebase.auth().onAuthStateChanged(user => {
+        dbRef.off();
+        if (!user) { showLogin(loginMsg); loginMsg = ''; return; }
+        document.getElementById('userNote').innerHTML =
+          'Connecté : <strong>' + esc(user.email) + '</strong> · <a href="#" onclick="signOut(); return false;">Se déconnecter</a>';
+        showApp();
+        render();
+        dbRef.on('value', snap => {
+          const v = snap.val() || {};
+          state = {
+            meta: Object.assign({ budget:'', budgetCur:'EUR', rate:1.61 }, v.meta || {}),
+            expenses: v.expenses || {}
+          };
+          try { localStorage.setItem(cacheKey, JSON.stringify(state)); } catch(e) {}
+          render();
+        }, err => {
+          if (err.code === 'PERMISSION_DENIED' || /permission/i.test(err.message)) {
+            loginMsg = 'Le compte ' + user.email + " n'est pas autorisé. Connectez-vous avec un autre compte.";
+            signOut();
+          } else { toast('Erreur de connexion : ' + err.message); setConn('off'); }
+        });
+      });
     } catch(e) {
       // Ne pas recharger en boucle : afficher les données en cache et signaler l'erreur
       setConn('off');
@@ -514,8 +539,37 @@
 
   function showApp() {
     document.getElementById('setupScreen').classList.add('hidden');
+    document.getElementById('loginScreen').classList.add('hidden');
     document.getElementById('app').classList.remove('hidden');
     resetDateTime();
+  }
+
+  // ---------- Connexion Google ----------
+  let loginMsg = '';  // message à afficher sur l'écran de connexion après une déconnexion forcée
+  function showLogin(error) {
+    document.getElementById('setupScreen').classList.add('hidden');
+    document.getElementById('app').classList.add('hidden');
+    document.getElementById('loginScreen').classList.remove('hidden');
+    const el = document.getElementById('loginError');
+    el.textContent = error || '';
+    el.classList.toggle('hidden', !error);
+  }
+  function signIn() {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    firebase.auth().signInWithPopup(provider).catch(e => {
+      if (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment') {
+        firebase.auth().signInWithRedirect(provider);
+      } else if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') {
+        showLogin('Connexion impossible : ' + e.message);
+      }
+    });
+  }
+  function signOut() {
+    // Efface les données mises en cache sur cet appareil
+    try { localStorage.removeItem('dv_synccache_' + trip); } catch(e) {}
+    state = { meta: { budget: '', budgetCur: 'EUR', rate: 1.61 }, expenses: {} };
+    firebase.auth().signOut();
   }
 
   // ---------- Writes ----------
